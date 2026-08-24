@@ -47,7 +47,8 @@ def test_adversarial_correlation_detected_and_used():
     est_ind = Estimator(tstats, use_correlation=False).filter_sel(ts, preds, schema)
 
     def q(e, a):
-        return max(e, 1e-6) / max(a, 1e-9)
+        e, a = max(e, 1e-9), max(a, 1e-9)
+        return max(e / a, a / e)
 
     qc, qi = q(est_corr, actual), q(est_ind, actual)
     # true P(y=2|x=8)=~0.97 so actual ~ .97/40; independence gives 1/40 * 1/10
