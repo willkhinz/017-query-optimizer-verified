@@ -446,25 +446,21 @@ def lower_naive(db: Database, node: LNode, binder=None):
         child = lower_naive(db, node.children[0], binder)
         exprs = [X.compile_expr(e, child.schema, binder) for e, _nm in node.items]
         names = [nm for _e, nm in node.items]
-
-        def key_spec(oe, desc):
-            for k, (ie, _n) in enumerate(node.items):
-                if oe == ie:
-                    return (lambda r, i=k: r[i]), desc
-            return X.compile_expr(oe, child.schema, binder), desc
-
-        ospecs = [key_spec(oe, d) for oe, d in node.order_by]
         cur = child
         if node.distinct:
-            wide = Project(cur, exprs + [fn for fn, _d in ospecs],
-                           [("out", n) for n in names] +
-                           [("h", f"k{i}") for i in range(len(ospecs))])
-            cur = DistinctOp(wide)
-            cur = SortOp(cur, [(lambda r, i=len(names) + j: r[i], d)
-                               for j, (_fn, d) in enumerate(ospecs)])
-            cur = Project(cur, [(lambda r, i=i: r[i]) for i in range(len(names))],
-                          [("out", n) for n in names])
+            proj = Project(cur, exprs, [("out", n) for n in names])
+            cur = DistinctOp(proj)
+            specs = []
+            for oe, d in node.order_by:
+                idx = next((k for k, (ie, _n) in enumerate(node.items) if oe == ie), None)
+                if idx is None:
+                    raise ValueError("DISTINCT: ORDER BY must match an output column")
+                specs.append(((lambda r, i=idx: r[i]), d))
+            if specs:
+                cur = SortOp(cur, specs)
         else:
+            ospecs = [(X.compile_expr(oe, child.schema, binder), d)
+                      for oe, d in node.order_by]
             if ospecs:
                 cur = SortOp(cur, ospecs)
             cur = Project(cur, exprs, [("out", n) for n in names])

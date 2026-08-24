@@ -33,7 +33,8 @@ def test_inner_join_agg_having(db):
       GROUP BY n.n_name HAVING COUNT(*) > 5 ORDER BY cnt DESC, n.n_name
     """)
     assert all(r[1] > 5 for r in got)
-    assert sum(r[1] for r in got) == 50
+    assert sum(r[1] for r in got) == 30  # nations 0..4 have 6 customers each
+    assert len(got) == 5
     assert got == sorted(got, key=lambda r: (-r[1], r[0]))
 
 
