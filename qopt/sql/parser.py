@@ -242,10 +242,10 @@ class Parser:
                     self.next()
                     q = self.parse_select()
                     self.eat("op", ")")
-                    r = CmpSubq(op, l, q)
+                    l = CmpSubq(op if op != "!=" else "<>", l, q)
                 else:
                     r = self.add_expr()
-                l = Bin(op if op != "!=" else "<>", l, r)
+                    l = Bin(op if op != "!=" else "<>", l, r)
                 continue
             if k == "IS":
                 self.next()
