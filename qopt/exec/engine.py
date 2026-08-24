@@ -267,7 +267,7 @@ class NestedLoopJoin(Op):
     def _rows(self):
         L = self.children[0].rows()
         R = self.children[1].rows()
-        c = self.cond
+        c = self.cond if self.cond is not None else (lambda _r: True)
         k = self.kind
         nr = self._nr
         nulls = _null_tuple(nr)

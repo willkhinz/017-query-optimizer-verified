@@ -444,30 +444,35 @@ def lower_naive(db: Database, node: LNode, binder=None):
                                  X.compile_expr(node.lhs, left.schema))
     if t is LOutput:
         child = lower_naive(db, node.children[0], binder)
-        exprs = [X.compile_expr(e, child.schema, binder) for e, _nm in node.items]
-        names = [nm for _e, nm in node.items]
-        cur = child
-        if node.distinct:
-            proj = Project(cur, exprs, [("out", n) for n in names])
-            cur = DistinctOp(proj)
-            specs = []
-            for oe, d in node.order_by:
-                idx = next((k for k, (ie, _n) in enumerate(node.items) if oe == ie), None)
-                if idx is None:
-                    raise ValueError("DISTINCT: ORDER BY must match an output column")
-                specs.append(((lambda r, i=idx: r[i]), d))
-            if specs:
-                cur = SortOp(cur, specs)
-        else:
-            ospecs = [(X.compile_expr(oe, child.schema, binder), d)
-                      for oe, d in node.order_by]
-            if ospecs:
-                cur = SortOp(cur, ospecs)
-            cur = Project(cur, exprs, [("out", n) for n in names])
-        if node.limit is not None:
-            cur = LimitOp(cur, node.limit, node.offset)
-        return cur
+        return lower_output(node, child, binder)
     raise ValueError(f"cannot lower {node!r}")
+
+
+def lower_output(node: LOutput, child, binder=None):
+    """Shared projection/ordering/limit lowering for any child op."""
+    exprs = [X.compile_expr(e, child.schema, binder) for e, _nm in node.items]
+    names = [nm for _e, nm in node.items]
+    cur = child
+    if node.distinct:
+        proj = Project(cur, exprs, [("out", n) for n in names])
+        cur = DistinctOp(proj)
+        specs = []
+        for oe, d in node.order_by:
+            idx = next((k for k, (ie, _n) in enumerate(node.items) if oe == ie), None)
+            if idx is None:
+                raise ValueError("DISTINCT: ORDER BY must match an output column")
+            specs.append(((lambda r, i=idx: r[i]), d))
+        if specs:
+            cur = SortOp(cur, specs)
+    else:
+        ospecs = [(X.compile_expr(oe, child.schema, binder), d)
+                  for oe, d in node.order_by]
+        if ospecs:
+            cur = SortOp(cur, ospecs)
+        cur = Project(cur, exprs, [("out", n) for n in names])
+    if node.limit is not None:
+        cur = LimitOp(cur, node.limit, node.offset)
+    return cur
 
 
 def _rewrite_over_agg(e, lagg: LAgg):
