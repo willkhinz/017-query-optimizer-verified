@@ -85,6 +85,63 @@ class StepMeasurer:
         self.ld_steps: dict = {}
         self.gen_steps: dict = {}
         self.n = len(units)
+        self.total_leaf_time = sum(self.leaf_times)
+        self.connected = self._graph_connected()
+        self.reachable = self._reachable_sets()
+
+    def _graph_connected(self):
+        parent = list(range(self.n))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        for s, lst in self.pi.by_set.items():
+            if len(s) >= 2:
+                xs = [self.pi.alias_to_unit[a] for a in s]
+                x0 = find(xs[0])
+                for x in xs[1:]:
+                    xr = find(x)
+                    if xr != x0:
+                        parent[xr] = x0
+        roots = {find(i) for i in range(self.n)}
+        return len(roots) == 1
+
+    def _reachable_sets(self):
+        """Subsets materializable using only predicate-connected splits."""
+        n = self.n
+        reach = {frozenset([i]) for i in range(n)}
+        masks = sorted(range(1, 1 << n), key=lambda m: bin(m).count("1"))
+        by_mask = {frozenset(i for i in range(n) if m >> i & 1): m
+                   for m in masks}
+        for m in masks:
+            S = frozenset(i for i in range(n) if m >> i & 1)
+            if S in reach or len(S) < 2:
+                if len(S) >= 1:
+                    reach.add(S)
+                continue
+            bits = sorted(S)
+            first = bits[0]
+            sub = (m - 1) & m
+            ok = False
+            while sub:
+                comp = m & ~sub
+                if (sub >> first) & 1 and sub < comp:
+                    A_ = frozenset(i for i in range(n) if sub >> i & 1)
+                    B_ = frozenset(i for i in range(n) if comp >> i & 1)
+                    if A_ in reach and B_ in reach and \
+                            self._pair_has_pred(A_, B_):
+                        ok = True
+                        break
+                sub = (sub - 1) & m
+            if ok:
+                reach.add(S)
+        return reach
+
+    def _pair_has_pred(self, SA, SB):
+        return bool(self.pi.spanning(self.aliases_of(SA),
+                                     self.aliases_of(SB)))
 
     # -- schemas ---------------------------------------------------------
     def schema_of(self, s: frozenset):
@@ -154,6 +211,8 @@ class StepMeasurer:
         return rec
 
     def _measure_inner(self, SA, SB, method):
+        self.ensure_set(SA)
+        self.ensure_set(SB)
         lrows = self.rows_for(SA)
         rrows = self.rows_for(SB)
         lsch = self.schema_of(SA)
@@ -180,8 +239,32 @@ class StepMeasurer:
     def rows_for(self, s: frozenset):
         e = self.rows_by_set.get(s)
         if e is None:
-            raise KeyError(f"rows for {sorted(s)} not materialized")
+            self.ensure_set(s)
+            e = self.rows_by_set[s]
         return e["rows"]
+
+    def ensure_set(self, S: frozenset):
+        """Materialize a set via some allowed split, recursively."""
+        if S in self.rows_by_set or len(S) <= 1:
+            return
+        if S not in getattr(self, "reachable", set()) | set():
+            raise KeyError(f"{sorted(S)} unreachable")
+        members = sorted(S)
+        for k in members:
+            prev = S - {k}
+            if len(prev) == 0:
+                continue
+            if not self._split_allowed(prev, frozenset([k])):
+                continue
+            try:
+                self.ensure_set(prev)
+            except RecursionError:
+                raise
+            self.ensure_set(frozenset([k]))
+            self._measure(prev, frozenset([k]), "hash", self.ld_steps)
+            if S in self.rows_by_set:
+                return
+        raise KeyError(f"cannot materialize {sorted(S)}")
 
     # -- public API --------------------------------------------------------
     def ensure_ld_coverage(self, max_methods=METHODS, progress=None,
@@ -203,6 +286,10 @@ class StepMeasurer:
             Sf = frozenset(members)
             for k in members:
                 prev = Sf - {k}
+                if prev not in self.reachable:
+                    continue
+                if not self._split_allowed(prev, frozenset([k])):
+                    continue
                 for m in max_methods:
                     self._measure(prev, frozenset([k]), m, self.ld_steps)
             done += 1
@@ -227,7 +314,8 @@ class StepMeasurer:
 
     # -- costs -------------------------------------------------------------
     def ld_plan_cost(self, order, methods):
-        total = self.leaf_times[order[0]]
+        # every plan pays every leaf's scan+filter exactly once
+        total = self.total_leaf_time
         acc = frozenset([order[0]])
         for pos in range(1, len(order)):
             k = order[pos]
@@ -242,13 +330,28 @@ class StepMeasurer:
         return total
 
     def tree_cost(self, node):
-        """Cost of an arbitrary binary tree of unit idxs
-        ('leaf',i) | ('join',l,r,method)."""
-        if node[0] == "leaf":
-            return self.leaf_times[node[1]]
-        _tag, l, r, meth = node
-        return self.tree_cost(l) + self.tree_cost(r) + \
-            self.gen_step(_tree_set(l), _tree_set(r), meth)[0]
+        """Cost of an arbitrary binary tree: all leaves once + join steps."""
+        leaves = set()
+
+        def collect(t):
+            if t[0] == "leaf":
+                leaves.add(t[1])
+            else:
+                collect(t[1])
+                collect(t[2])
+        collect(node)
+        base = sum(self.leaf_times[i] for i in leaves)
+
+        def steps(t):
+            if t[0] == "leaf":
+                return 0.0
+            _tag, l, r, meth = t
+            return steps(l) + steps(r) + \
+                self.gen_step(_tree_set(l), _tree_set(r), meth)[0]
+        return base + steps(node)
+
+    def _split_allowed(self, SA, SB):
+        return (not self.connected) or self._pair_has_pred(SA, SB)
 
     def ld_exact_optimum(self):
         """Exact min over ALL left-deep orders x methods (subset DP)."""
@@ -263,12 +366,14 @@ class StepMeasurer:
                 return memo[mask]
             b = bits(mask)
             if len(b) == 1:
-                v = self.leaf_times[b[0]]
-                memo[mask] = v
-                return v
+                memo[mask] = 0.0   # leaves accounted globally
+                return 0.0
             bestv = float("inf")
             for k in b:
                 prev_mask = mask & ~(1 << k)
+                if not self._split_allowed(frozenset(bits(prev_mask)),
+                                           frozenset([k])):
+                    continue
                 for m in METHODS:
                     st = self.ld_steps.get((frozenset(bits(prev_mask)),
                                             frozenset([k]), m))
@@ -280,7 +385,7 @@ class StepMeasurer:
             memo[mask] = bestv
             return bestv
 
-        return rec((1 << n) - 1)
+        return rec((1 << n) - 1) + self.total_leaf_time
 
     def argmin_order(self):
         """Reconstruct a concrete argmin left-deep order+methods."""
@@ -299,11 +404,14 @@ class StepMeasurer:
                 return memo[mask]
             b = bits(mask)
             if len(b) == 1:
-                return (self.leaf_times[b[0]], [b[0]], [])
+                return (0.0, [b[0]], [])
             bestv = float("inf")
             bestres = None
             for k in b:
                 pm = mask & ~(1 << k)
+                if not self._split_allowed(frozenset(bits(pm)),
+                                           frozenset([k])):
+                    continue
                 for m in METHODS:
                     st = self.ld_steps.get((frozenset(bits(pm)),
                                             frozenset([k]), m))
@@ -319,7 +427,7 @@ class StepMeasurer:
 
         res = rec(full)
         if res is not None:
-            return res[1], res[2], res[0]
+            return res[1], res[2], res[0] + self.total_leaf_time
         # fallback: some splits unmeasurable; price every left-deep plan that
         # IS fully measurable and take the min
         import itertools as _it

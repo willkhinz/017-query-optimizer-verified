@@ -265,6 +265,7 @@ class Estimator:
                 semi_key_ndv = (ndl, ndr)
             inner *= 0.25 ** len(resid)
             if node.kind == "INNER":
+                inner = min(inner, max(lc, rc))
                 node.est_rows = max(1.0, inner)
             elif node.kind == "LEFT":
                 node.est_rows = max(lc, inner)

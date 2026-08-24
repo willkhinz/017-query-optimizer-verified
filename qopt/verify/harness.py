@@ -222,24 +222,55 @@ def find_group_tree(root, units):
         return None
 
 
-def run_gap_suite(db, spec_queries, max_n=7, count=None, seed=0, verbose=True):
+_GAP_DB = {}
+
+
+def _gap_worker_init(scale, seed):
+    from ..gen.schemas import tpch_lite
+    db = tpch_lite(scale=scale)
+    get_tstats(db)
+    _GAP_DB["db"] = db
+
+
+def _gap_worker(args):
+    i, q, seed = args
+    db = _GAP_DB["db"]
+    try:
+        rec = optimality_gap(db, q, rng=random.Random(seed), validate_e2e=2)
+    except Exception:
+        return ("error", i)
+    if rec is None:
+        return ("skip", i)
+    return ("ok", rec)
+
+
+def run_gap_suite(db, spec_queries, max_n=7, count=None, seed=0, verbose=True,
+                  parallel=True, scale=0.2):
     """spec_queries: list of SQL strings with <=max_n tables in main group."""
+    import os
+    from concurrent.futures import ProcessPoolExecutor
     rng = random.Random(seed)
     records = []
     skipped = 0
     t0 = time.perf_counter()
-    for i, q in enumerate(spec_queries):
-        try:
-            rec = optimality_gap(db, q, rng=rng)
-        except Exception as e:
+    jobs = list(enumerate(spec_queries))
+    if parallel and len(jobs) > 2 and os.cpu_count() and os.cpu_count() > 2:
+        workers = min(len(jobs), max(2, (os.cpu_count() or 4) - 1))
+        with ProcessPoolExecutor(max_workers=workers, initializer=_gap_worker_init,
+                                 initargs=(scale, seed)) as ex:
+            outs = list(ex.map(_gap_worker,
+                               [(i, q, seed + i) for i, q in jobs],
+                               chunksize=1))
+    else:
+        outs = [_gap_worker((i, q, seed + i)) for i, q in jobs]
+    for status, payload in outs:
+        if status != "ok":
             skipped += 1
             continue
-        if rec is None:
-            skipped += 1
-            continue
-        records.append(rec)
-        if verbose and (i % 10 == 0 or rec["ratio"] > 1.5):
-            print(f"  [{i}] n={rec['n_tables']} ratio={rec['ratio']:.3f}")
+        records.append(payload)
+        if verbose and (payload["ratio"] > 1.5 or len(records) % 10 == 0):
+            print(f"  [{payload['n_tables']}T] ratio={payload['ratio']:.3f}",
+                  flush=True)
     ratios = [r["ratio"] for r in records]
     summary = {}
     if ratios:
@@ -258,6 +289,20 @@ def run_gap_suite(db, spec_queries, max_n=7, count=None, seed=0, verbose=True):
             "frac_le_1p10": sum(1 for x in ratios if x <= 1.10) / len(ratios),
             "frac_le_1p50": sum(1 for x in ratios if x <= 1.50) / len(ratios),
         }
+    cw = [r["compose_vs_wall"]["median_ratio"] for r in records
+          if "compose_vs_wall" in r]
+    if cw:
+        summary["compose_vs_wall_median"] = statistics.median(cw)
+    hist = {"1.00-1.05": 0, "1.05-1.10": 0, "1.10-1.25": 0, "1.25-1.50": 0,
+            "1.50-2.00": 0, ">2.00": 0}
+    for x in ratios:
+        if x <= 1.05: hist["1.00-1.05"] += 1
+        elif x <= 1.10: hist["1.05-1.10"] += 1
+        elif x <= 1.25: hist["1.10-1.25"] += 1
+        elif x <= 1.50: hist["1.25-1.50"] += 1
+        elif x <= 2.00: hist["1.50-2.00"] += 1
+        else: hist[">2.00"] += 1
+    summary["ratio_histogram"] = hist
     by_n = {}
     for r in records:
         by_n.setdefault(r["n_tables"], []).append(r["ratio"])

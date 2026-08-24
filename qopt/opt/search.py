@@ -30,12 +30,13 @@ def _unit_info(u_node, tstats):
     if ts and filt is not None:
         e = Estimator(tstats)
         sel = e.filter_sel(ts, conj(filt), u_node.children[0].schema)
-    card = float(ts.nrows if ts else 0) * min(1.0, sel)
+    full_n = float(ts.nrows if ts else 0)
+    card = full_n * min(1.0, sel)
     ndvs = {}
     if ts:
         for cname, cs in ts.cols.items():
             ndvs[(rel.alias, cname)] = max(1, cs.ndv)
-    return card, ndvs
+    return card, ndvs, full_n
 
 
 def collect_group(node: LNode):
@@ -195,17 +196,21 @@ def _make_pred_index(units, conds):
 def dp_search(units, conds, jcc, alternatives_out=None):
     n = len(units)
     pi = _make_pred_index(units, conds)
-    cards, ndvs_list, alias_of = [], [], []
+    cards, ndvs_list, alias_of, full_ns = [], [], [], []
     for u in units:
-        c, ndv = _unit_info(u, jcc.tstats)
+        c, ndv, fn_ = _unit_info(u, jcc.tstats)
         cards.append(c)
         ndvs_list.append(ndv)
+        full_ns.append(fn_)
         alias_of.append(_root_rel(u).alias)
+
+    def leaf_cost(i):
+        return jcc.model.scan(full_ns[i]) + jcc.model.filter(full_ns[i])
 
     best: dict = {}
     for i in range(n):
         best[frozenset([i])] = PPlan("leaf", unit_idx=i,
-                                     cost=jcc.model.scan(cards[i]),
+                                     cost=leaf_cost(i),
                                      card=cards[i],
                                      alset=frozenset([alias_of[i]]))
     full_mask = (1 << n) - 1
@@ -250,7 +255,7 @@ def dp_search(units, conds, jcc, alternatives_out=None):
                         "chosen": t2 is cands[0]})
             best[members] = PPlan("join", left=pa, right=pb, cond=cond_ast,
                                   method=meth, cost=total, card=oc,
-                                  alset=members)
+                                  alset=pa.alset | pb.alset)
     plan = best.get(frozenset(range(n)))
     if plan is None:
         return None, conds
@@ -285,15 +290,19 @@ def pplan_to_logical(p: PPlan, units) -> LNode:
 def greedy_search(units, conds, jcc):
     n = len(units)
     pi = _make_pred_index(units, conds)
-    cards, ndvs_list, alias_of = [], [], []
+    cards, ndvs_list, alias_of, full_ns = [], [], [], []
     for u in units:
-        c, ndv = _unit_info(u, jcc.tstats)
+        c, ndv, fn_ = _unit_info(u, jcc.tstats)
         cards.append(c)
         ndvs_list.append(ndv)
+        full_ns.append(fn_)
         alias_of.append(_root_rel(u).alias)
 
     def pair_conds(a: frozenset, b: frozenset):
         return pi.spanning(a, b)
+
+    def leaf_cost(i):
+        return jcc.model.scan(full_ns[i]) + jcc.model.filter(full_ns[i])
 
     # seed cheapest pair
     best_seed = None
@@ -303,17 +312,18 @@ def greedy_search(units, conds, jcc):
         card = jcc.join_card(cards[i], cards[j], ndvs_list[i], ndvs_list[j],
                              equi, len(resid))
         meth = "hash" if equi else "nl"
-        cost = jcc.model.scan(cards[i]) + jcc.model.scan(cards[j]) + \
+        cost = leaf_cost(i) + leaf_cost(j) + \
             jcc.method_cost(meth, cards[i], cards[j], card)
         if best_seed is None or cost < best_seed[0]:
             best_seed = (cost, i, j, card, meth, _and_all(cs))
     _, i, j, card, meth, cond_ij = best_seed
     cur = PPlan("join",
-                left=PPlan("leaf", unit_idx=i, cost=jcc.model.scan(cards[i]),
+                left=PPlan("leaf", unit_idx=i, cost=leaf_cost(i),
                            card=cards[i], alset=frozenset([alias_of[i]])),
-                right=PPlan("leaf", unit_idx=j, cost=jcc.model.scan(cards[j]),
+                right=PPlan("leaf", unit_idx=j, cost=leaf_cost(j),
                             card=cards[j], alset=frozenset([alias_of[j]])),
-                cond=cond_ij, method=meth, cost=_seed_total(jcc, cards, i, j, card, meth),
+                cond=cond_ij, method=meth,
+                cost=_seed_total(jcc, cards, full_ns, i, j, card, meth),
                 card=card, alset=frozenset([alias_of[i], alias_of[j]]))
     members = cur.alset
     while len(members) < n:
@@ -328,7 +338,7 @@ def greedy_search(units, conds, jcc):
             merged.update(ndvs_list[k])
             card_k = jcc.join_card(cur.card, cards[k], merged, {}, equi, len(resid))
             meth_k = "hash" if equi else "nl"
-            cost_k = cur.cost + jcc.model.scan(cards[k]) + \
+            cost_k = cur.cost + leaf_cost(k) + \
                 jcc.method_cost(meth_k, cur.card, cards[k], card_k)
             cands.append((cost_k, alias_of[k], k, card_k, meth_k, _and_all(cs)))
         if not cands:
@@ -337,7 +347,7 @@ def greedy_search(units, conds, jcc):
         cost_k, _al, k, card_k, meth_k, cond_k = cands[0]
         cur = PPlan("join", left=cur,
                     right=PPlan("leaf", unit_idx=k,
-                                cost=jcc.model.scan(cards[k]),
+                                cost=leaf_cost(k),
                                 card=cards[k], alset=frozenset([alias_of[k]])),
                     cond=cond_k, method=meth_k, cost=cost_k, card=card_k,
                     alset=cur.alset | frozenset([alias_of[k]]))
@@ -347,9 +357,8 @@ def greedy_search(units, conds, jcc):
     return cur, leftover
 
 
-def _seed_total(jcc, cards, i, j, card, meth):
-    return jcc.model.scan(cards[i]) + jcc.model.scan(cards[j]) + \
-        jcc.method_cost(meth, cards[i], cards[j], card)
+def _pair_method_cost(jcc, cards, i, j, card, meth):
+    return jcc.method_cost(meth, cards[i], cards[j], card)
 
 
 # ---------------- randomized proxy ----------------
@@ -359,11 +368,13 @@ def randomized_best(units, conds, jcc, budget_ms=1500, seed=0):
     import time as _time
     n = len(units)
     alias_of = [_root_rel(u).alias for u in units]
-    cards, ndvs_list = [], []
+    cards, ndvs_list, full_ns = [], [], []
     for u in units:
-        c, ndv = _unit_info(u, jcc.tstats)
+        c, ndv, fn_ = _unit_info(u, jcc.tstats)
         cards.append(c)
         ndvs_list.append(ndv)
+        full_ns.append(fn_)
+    leaf_costs = [jcc.model.scan(f) + jcc.model.filter(f) for f in full_ns]
     pi = _make_pred_index(units, conds)
 
     t0 = _time.perf_counter()
@@ -384,7 +395,7 @@ def randomized_best(units, conds, jcc, budget_ms=1500, seed=0):
 
 def _eval_order(order, alias_of, cards, ndvs_list, pi, jcc):
     k0 = order[0]
-    cur = PPlan("leaf", unit_idx=k0, cost=jcc.model.scan(cards[k0]),
+    cur = PPlan("leaf", unit_idx=k0, cost=leaf_costs[k0],
                 card=cards[k0], alset=frozenset([alias_of[k0]]))
     for pos in range(1, len(order)):
         k = order[pos]
@@ -395,11 +406,11 @@ def _eval_order(order, alias_of, cards, ndvs_list, pi, jcc):
         merged.update(ndvs_list[k])
         card = jcc.join_card(cur.card, cards[k], merged, {}, equi, len(resid))
         meth = "hash" if equi else "nl"
-        cost = cur.cost + jcc.model.scan(cards[k]) + \
+        cost = cur.cost + leaf_costs[k] + \
             jcc.method_cost(meth, cur.card, cards[k], card)
         cur = PPlan("join", left=cur,
                     right=PPlan("leaf", unit_idx=k,
-                                cost=jcc.model.scan(cards[k]),
+                                cost=leaf_costs[k],
                                 card=cards[k], alset=frozenset([alias_of[k]])),
                     cond=_and_all(resid + cs), method=meth, cost=cost,
                     card=card, alset=cur.alset | frozenset([alias_of[k]]))

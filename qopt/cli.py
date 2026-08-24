@@ -71,10 +71,11 @@ def cmd_gap(args):
     from .opt.planner import get_tstats
     db = tpch_lite(scale=args.scale)
     get_tstats(db)
-    # queries whose MAIN group has <= max_n tables (subquery extras allowed)
     qs = gen_corpus(db, SCHEMA_SPECS["tpch"], args.queries,
-                    min_t=3, max_t=min(args.max_tables, 8), seed=args.seed)
-    summary, records = H.run_gap_suite(db, qs, verbose=True)
+                    min_t=4, max_t=min(args.max_tables, 8), seed=args.seed)
+    summary, records = H.run_gap_suite(db, qs, verbose=True,
+                                       parallel=not args.serial,
+                                       scale=args.scale)
     print(json.dumps(summary, indent=1))
     print(_save("optimality_gap.json",
                 {"summary": summary, "records": records[:400]}))
@@ -191,6 +192,7 @@ def main(argv=None):
     sp = sub.add_parser("verify-gap"); common(sp)
     sp.add_argument("--queries", type=int, default=50)
     sp.add_argument("--max-tables", type=int, default=6)
+    sp.add_argument("--serial", action="store_true")
     sp.set_defaults(fn=cmd_gap)
     sp = sub.add_parser("verify-extrapolate"); common(sp)
     sp.add_argument("--queries", type=int, default=15)
