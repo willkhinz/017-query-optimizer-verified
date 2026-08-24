@@ -8,6 +8,7 @@ KEYWORDS = {
     "LIMIT", "OFFSET", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "OUTER",
     "CROSS", "ON", "AS", "AND", "OR", "NOT", "IS", "NULL", "LIKE", "IN",
     "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END", "ASC", "DESC",
+    "BETWEEN",
     "COUNT", "SUM", "AVG", "MIN", "MAX",
 }
 
@@ -260,6 +261,13 @@ class Parser:
                 self.next()
                 pat = self.eat("str")
                 l = Like(l, pat)
+                continue
+            if k == "BETWEEN":
+                self.next()
+                lo = self.add_expr()
+                self.eat("AND")
+                hi = self.add_expr()
+                l = Bin("AND", Bin(">=", l, lo), Bin("<=", l, hi))
                 continue
             if k == "IN":
                 self.next()

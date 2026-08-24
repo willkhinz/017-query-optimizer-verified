@@ -227,18 +227,17 @@ class Builder:
                              raw_items, having_raw)
             lagg = root
 
-            def over(x):
-                return _rewrite_over_agg(x, lagg)
-
             out_items = []
             for e, al in raw_items:
                 if isinstance(e, A.Star):
                     raise ValueError("SELECT * not allowed with aggregates")
-                out_items.append((over(e), al or _default_name(e)))
-            having_out = over(having_raw) if having_raw is not None else None
+                out_items.append((_rewrite_over_agg(e, lagg), al or _default_name(e)))
+            having_out = _rewrite_over_agg(having_raw, lagg) \
+                if having_raw is not None else None
         else:
             out_items = list(raw_items)
             having_out = None
+
 
         out = LOutput(root, out_items)
         out.distinct = stmt.distinct
@@ -253,16 +252,17 @@ class Builder:
                                      "output columns")
         resolved = []
         for oe, desc in order_raw:
-            if isinstance(oe, A.Col) and oe.qual is None:
-                hit = [k for k, it in enumerate(out_items) if it[1] == oe.name]
+            oe2 = _rewrite_over_agg(oe, lagg) if has_agg else oe
+            if isinstance(oe2, A.Col) and oe2.qual is None:
+                hit = [k for k, it in enumerate(out_items) if it[1] == oe2.name]
                 if hit:
-                    oe = out_items[hit[0]][0]
-            else:
+                    oe2 = out_items[hit[0]][0]
+            elif not has_agg:
                 for k, (re_, _n) in enumerate(raw_items):
-                    if oe == re_:
-                        oe = out_items[k][0]
+                    if oe2 == re_:
+                        oe2 = out_items[k][0]
                         break
-            resolved.append((oe, desc))
+            resolved.append((oe2, desc))
         out.order_by = resolved
         out.limit, out.offset = stmt.limit, stmt.offset
         return out
