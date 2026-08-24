@@ -47,6 +47,12 @@ def collect_group(node: LNode):
                 (isinstance(n, LFilter) and isinstance(n.children[0], Rel)):
             units.append(n)
             return
+        if isinstance(n, LFilter):
+            # transparent carrier: harvest its conjuncts (multi-table or
+            # deferred singles) and continue through it
+            walk(n.children[0])
+            conds.extend(conj(n.pred))
+            return
         if isinstance(n, LJoin) and n.kind == "INNER":
             walk(n.children[0])
             walk(n.children[1])
@@ -140,7 +146,7 @@ def _and_all(cs):
 # ---------------- predicate bookkeeping ----------------
 
 class PredIndex:
-    """Conjuncts indexed by the set of unit indexes they mention."""
+    """Conjuncts indexed by the set of unit ALIASES they mention."""
 
     def __init__(self, units, conds):
         self.units = units
@@ -155,19 +161,20 @@ class PredIndex:
                 self.loose.append(c)
 
     def owners(self, c):
+        """Return the frozenset of unit aliases this conjunct touches,
+        or None when it cannot be attributed safely."""
         s = set()
         for col in expr_cols(c):
             if col.qual is not None:
-                i = self.alias_to_unit.get(col.qual)
-                if i is None:
+                if col.qual not in self.alias_to_unit:
                     return None
-                s.add(i)
+                s.add(col.qual)
             else:
-                hits = [i for i, u in enumerate(self.units)
+                hits = [u for u in self.units
                         if any(cc == col.name for _a, cc in _root_rel(u).schema)]
                 if len(hits) != 1:
                     return None
-                s.add(hits[0])
+                s.add(_root_rel(hits[0]).alias)
         return frozenset(s)
 
     def spanning(self, la: frozenset, rb: frozenset):
@@ -291,8 +298,7 @@ def greedy_search(units, conds, jcc):
     # seed cheapest pair
     best_seed = None
     for i, j in itertools.combinations(range(n), 2):
-        cs = pair_conds(frozenset([alias_of[i]]) if False else frozenset([alias_of[i]]),
-                        frozenset([alias_of[j]]))
+        cs = pair_conds(frozenset([alias_of[i]]), frozenset([alias_of[j]]))
         equi, resid = _equi_resid(cs)
         card = jcc.join_card(cards[i], cards[j], ndvs_list[i], ndvs_list[j],
                              equi, len(resid))
