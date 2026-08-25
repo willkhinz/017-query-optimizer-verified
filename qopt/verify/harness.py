@@ -255,8 +255,11 @@ def run_gap_suite(db, spec_queries, max_n=7, count=None, seed=0, verbose=True,
     t0 = time.perf_counter()
     jobs = list(enumerate(spec_queries))
     if parallel and len(jobs) > 2 and os.cpu_count() and os.cpu_count() > 2:
+        import multiprocessing as mp
         workers = min(len(jobs), max(2, (os.cpu_count() or 4) - 1))
-        with ProcessPoolExecutor(max_workers=workers, initializer=_gap_worker_init,
+        ctx = mp.get_context("fork")
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
+                                 initializer=_gap_worker_init,
                                  initargs=(scale, seed)) as ex:
             outs = list(ex.map(_gap_worker,
                                [(i, q, seed + i) for i, q in jobs],
