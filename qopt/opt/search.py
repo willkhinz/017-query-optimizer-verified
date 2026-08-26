@@ -316,14 +316,14 @@ def greedy_search(units, conds, jcc):
             jcc.method_cost(meth, cards[i], cards[j], card)
         if best_seed is None or cost < best_seed[0]:
             best_seed = (cost, i, j, card, meth, _and_all(cs))
-    _, i, j, card, meth, cond_ij = best_seed
+    seed_cost, i, j, card, meth, cond_ij = best_seed
     cur = PPlan("join",
                 left=PPlan("leaf", unit_idx=i, cost=leaf_cost(i),
                            card=cards[i], alset=frozenset([alias_of[i]])),
                 right=PPlan("leaf", unit_idx=j, cost=leaf_cost(j),
                             card=cards[j], alset=frozenset([alias_of[j]])),
                 cond=cond_ij, method=meth,
-                cost=_seed_total(jcc, cards, full_ns, i, j, card, meth),
+                cost=seed_cost,
                 card=card, alset=frozenset([alias_of[i], alias_of[j]]))
     members = cur.alset
     while len(members) < n:
@@ -387,13 +387,14 @@ def randomized_best(units, conds, jcc, budget_ms=1500, seed=0):
         tries += 1
         perm = list(range(n))
         rnd.shuffle(perm)
-        plan = _eval_order(perm, alias_of, cards, ndvs_list, pi, jcc)
-        if plan is not None and (best is None or plan[0].cost < best[0].cost):
-            best = plan
+        res = _eval_order(perm, alias_of, cards, ndvs_list, pi, jcc,
+                          leaf_costs)
+        if res is not None and (best is None or res[0].cost < best.cost):
+            best = res[0]
     return best, tries
 
 
-def _eval_order(order, alias_of, cards, ndvs_list, pi, jcc):
+def _eval_order(order, alias_of, cards, ndvs_list, pi, jcc, leaf_costs):
     k0 = order[0]
     cur = PPlan("leaf", unit_idx=k0, cost=leaf_costs[k0],
                 card=cards[k0], alset=frozenset([alias_of[k0]]))
@@ -415,8 +416,8 @@ def _eval_order(order, alias_of, cards, ndvs_list, pi, jcc):
                     cond=_and_all(resid + cs), method=meth, cost=cost,
                     card=card, alset=cur.alset | frozenset([alias_of[k]]))
     used = set(map(id, cur.conds()))
-    leftover = [c for c in pi.loose + [c2 for lst in pi.by_set.values()
-                                       for c2 in lst] if id(c2) not in used]
+    all_conds = pi.loose + [c for lst in pi.by_set.values() for c in lst]
+    leftover = [c for c in all_conds if id(c) not in used]
     return cur, leftover
 
 

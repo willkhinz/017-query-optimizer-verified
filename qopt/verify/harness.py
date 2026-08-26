@@ -325,7 +325,7 @@ def extrapolation_record(db, query, budget_ms=2000, seed=0):
     tstats = get_tstats(db)
     model = CostModel()
     r = pushdown(decorrelate(root))
-    g = collect_group(r)
+    g = _largest_group(r)
     if g is None:
         return None
     units, conds, schema = g

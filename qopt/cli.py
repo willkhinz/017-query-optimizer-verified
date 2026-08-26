@@ -178,7 +178,9 @@ def main(argv=None):
         sp.add_argument("--seed", type=int, default=42)
 
     sp = sub.add_parser("calibrate"); common(sp); sp.set_defaults(fn=cmd_calibrate)
-    sp = sub.add_parser("explain"); sp.add_argument("sql"); common(sp)
+    sp = sub.add_parser("explain"); sp.add_argument("sql")
+    sp.add_argument("--schema", default="tpch", choices=["tpch", "skewed"])
+    common(sp)
     sp.set_defaults(fn=cmd_explain)
     sp = sub.add_parser("query"); sp.add_argument("sql")
     sp.add_argument("--limit", type=int, default=20)
@@ -212,6 +214,7 @@ def main(argv=None):
     sp.add_argument("--budget-ms", type=int, default=1500)
     sp.add_argument("--samples", type=int, default=80)
     sp.add_argument("--min-tables", type=int, default=3)
+    sp.add_argument("--serial", action="store_true")
     sp.set_defaults(fn=cmd_run_all)
 
     args = p.parse_args(argv)
